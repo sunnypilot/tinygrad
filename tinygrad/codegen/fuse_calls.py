@@ -28,12 +28,22 @@ def call_footprints(call:UOp) -> tuple[list, list]:
   arguments = call.src[1:]
   return [buffer_footprint(arguments[i]) for i in ins], [buffer_footprint(arguments[i]) for i in outs]
 
+def is_fence(call:UOp) -> bool:
+  if call.arg.hcq is not None: return True
+  body = call.body
+  return not (body.op in (Ops.PROGRAM, Ops.STORE) or (body.op is Ops.NATIVE and body.arg.code == "encdec"))
+
 def dependency_levels(calls:list[UOp]) -> list[int]:
   footprints = [call_footprints(call) for call in calls]
   levels:list[int] = []
+  floor = 0
   for index in range(len(calls)):
+    if is_fence(calls[index]):
+      levels.append(max(levels, default=-1) + 1)
+      floor = levels[index] + 1
+      continue
     reads, writes = footprints[index]
-    level = 0
+    level = floor
     for earlier in range(index):
       earlier_reads, earlier_writes = footprints[earlier]
       if overlaps(reads, earlier_writes) or overlaps(writes, earlier_writes) or overlaps(writes, earlier_reads):
