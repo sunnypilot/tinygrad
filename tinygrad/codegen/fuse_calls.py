@@ -1,7 +1,8 @@
 import re, hashlib
 from collections import defaultdict
 from dataclasses import replace
-from tinygrad.helpers import getenv, to_tuple, DEBUG
+from tinygrad.helpers import to_tuple, DEBUG, FUSE_CALLS, FUSE_MAX_GRID, FUSE_MAX_MEMBERS, FUSE_MAX_TEXTURES, FUSE_MAX_IMAGE_WRITES, FUSE_MAX_LOCAL_BYTES
+from tinygrad.codegen.compile import get_call_outs_ins
 from tinygrad.uop.ops import UOp, Ops, KernelInfo, ProgramInfo
 from tinygrad.device import Device, DEV
 from tinygrad.dtype import AddrSpace
@@ -23,7 +24,6 @@ def overlaps(first:list, second:list) -> bool:
   return any(left[0] == right[0] and left[1] < right[2] and right[1] < left[2] for left in first for right in second)
 
 def call_footprints(call:UOp) -> tuple[list, list]:
-  from tinygrad.codegen.compile import get_call_outs_ins
   outs, ins = get_call_outs_ins(call)
   arguments = call.src[1:]
   return [buffer_footprint(arguments[i]) for i in ins], [buffer_footprint(arguments[i]) for i in outs]
@@ -131,8 +131,8 @@ def local_bytes(member:tuple) -> int:
   return sum(LOCAL_ITEM_BYTES.get(kind, 16) * int(count) for kind, count in LOCAL_SIZE.findall(member[3]))
 
 def chunked(indices:list[int], parsed:list, max_members:int) -> list[list[int]]:
-  max_textures, max_writes = getenv("FUSE_MAX_TEXTURES", 16), getenv("FUSE_MAX_IMAGE_WRITES", 8)
-  max_local = getenv("FUSE_MAX_LOCAL_BYTES", 16384)
+  max_textures, max_writes = FUSE_MAX_TEXTURES.value, FUSE_MAX_IMAGE_WRITES.value
+  max_local = FUSE_MAX_LOCAL_BYTES.value
   chunks, current, textures, writes, local = [], [], 0, 0, 0
   for index in indices:
     classes = [parameter_class(declaration) for declaration in parsed[index][2]] if parsed[index] is not None else []
@@ -147,11 +147,11 @@ def chunked(indices:list[int], parsed:list, max_members:int) -> list[list[int]]:
   return chunks
 
 def fuse_calls(linear:UOp) -> UOp:
-  if not getenv("FUSE_CALLS", 0): return linear
+  if not FUSE_CALLS.value: return linear
   calls = list(linear.src)
   levels = dependency_levels(calls)
-  max_grid = getenv("FUSE_MAX_GRID", 1 << 30)
-  max_members = getenv("FUSE_MAX_MEMBERS", 1 << 30)
+  max_grid = FUSE_MAX_GRID.value
+  max_members = FUSE_MAX_MEMBERS.value
   parsed = [parse_member(call) for call in calls]
   by_level:dict[int, list[int]] = defaultdict(list)
   for index, level in enumerate(levels): by_level[level].append(index)

@@ -2,6 +2,7 @@ from typing import Sequence
 import functools, hashlib, pathlib
 from dataclasses import replace
 from tinygrad.helpers import CAPTURE_PROCESS_REPLAY, colored, DEBUG, ansipad, prod, Context, to_tuple, tqdm, BEAM, ALL2ALL, size_to_str, PROFILE
+from tinygrad.helpers import NO_MEMORY_PLANNER, FUSE_CALLS, FUSE_MAX_GRID, FUSE_MAX_MEMBERS, FUSE_MAX_TEXTURES, FUSE_MAX_IMAGE_WRITES, FUSE_MAX_LOCAL_BYTES
 from tinygrad.helpers import diskcache_get, diskcache_put
 from tinygrad.uop.ops import get_process_replay_loc, Ops, PatternMatcher, UOp, UPat, sym_infer, graph_rewrite, ProgramInfo, KernelInfo
 from tinygrad.uop.ops import pm_flatten_linear
@@ -98,6 +99,7 @@ pm_beam = PatternMatcher([
 ])
 
 from tinygrad.runtime.support.hcq2 import hcq_compile, get_enqueue_devs # noqa: E402 # down here, hcq2 imports compile
+from tinygrad.codegen.fuse_calls import fuse_calls # noqa: E402 # down here, fuse_calls imports compile
 
 compile_cache:dict[tuple, UOp] = {}
 
@@ -112,7 +114,8 @@ def _disk_key(linear:UOp, key:tuple) -> str:
 
 def compile_linear(linear:UOp, beam:int|None=None, validate=False, profile:bool|None=None, cache=False) -> UOp:
   beam, profile = BEAM.value if beam is None else beam, bool(PROFILE or DEBUG >= 2) if profile is None else profile
-  key = (linear, beam, bool(validate), profile, ALL2ALL >= 1, tuple(DEV.value), tuple(HCQ_RUNTIME_DEV.value), *[x.value for x in to_program_config])
+  key = (linear, beam, bool(validate), profile, ALL2ALL >= 1, tuple(DEV.value), tuple(HCQ_RUNTIME_DEV.value), *[x.value for x in to_program_config],
+         NO_MEMORY_PLANNER.value, FUSE_CALLS.value, FUSE_MAX_GRID.value, FUSE_MAX_MEMBERS.value, FUSE_MAX_TEXTURES.value, FUSE_MAX_IMAGE_WRITES.value, FUSE_MAX_LOCAL_BYTES.value)
   if cache and (hit:=compile_cache.get(key)) is not None: return hit
   if cache and (hit:=diskcache_get("hcq_compile", disk_key:=_disk_key(linear, key))) is not None:
     compile_cache[key] = hit
@@ -121,7 +124,6 @@ def compile_linear(linear:UOp, beam:int|None=None, validate=False, profile:bool|
   ret = linear.substitute({e: UOp.variable(e.expr, e.vmin, e.vmax, dtype=e.dtype) for e in scalars}, walk=True)
   if validate: ret = graph_rewrite(ret, pm_validate, name="validate", walk=True)
   if beam >= 1: ret = graph_rewrite(ret, pm_beam, ctx=beam, walk=True)
-  from tinygrad.codegen.fuse_calls import fuse_calls
   ret = hcq_compile(fuse_calls(lower_and_compile(ret)), profile)
   if cache and ret is not linear: compile_cache[key] = diskcache_put("hcq_compile", disk_key, ret)
   return ret
