@@ -121,6 +121,7 @@ def compile_linear(linear:UOp, beam:int|None=None, validate=False, profile:bool|
   ret = linear.substitute({e: UOp.variable(e.expr, e.vmin, e.vmax, dtype=e.dtype) for e in scalars}, walk=True)
   if validate: ret = graph_rewrite(ret, pm_validate, name="validate", walk=True)
   if beam >= 1: ret = graph_rewrite(ret, pm_beam, ctx=beam, walk=True)
-  ret = hcq_compile(lower_and_compile(ret), profile)
+  from tinygrad.codegen.fuse_calls import fuse_calls
+  ret = hcq_compile(fuse_calls(lower_and_compile(ret)), profile)
   if cache and ret is not linear: compile_cache[key] = diskcache_put("hcq_compile", disk_key, ret)
   return ret
