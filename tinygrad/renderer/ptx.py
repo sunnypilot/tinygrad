@@ -5,7 +5,7 @@ from tinygrad.renderer import tc, Renderer, with_storage
 from tinygrad.uop.ops import Ops, UOp, PatternMatcher, UPat, GroupOp
 from tinygrad.dtype import dtypes, DType, AddrSpace
 from tinygrad.renderer.cstyle import CUDARenderer, pm_narrow_uint
-from tinygrad.helpers import flatten, prod, unwrap, Target
+from tinygrad.helpers import flatten, prod, unwrap, Target, TRANSCENDENTAL
 
 def render_val(x, dtype):
   if dtypes.is_float(dtype):
@@ -15,9 +15,10 @@ def render_val(x, dtype):
   return str(int(x)) + ("U" if dtypes.is_unsigned(dtype) else "")
 
 asm_for_op: dict[Ops, Callable] = {
-  Ops.RECIP: lambda d,a,dt,name: f"rcp.approx.{name} {d}, {a};",
+  # TRANSCENDENTAL>=2 takes no hardware approximation: rn is IEEE, the same on every nvidia gpu and in gpuocelot
+  Ops.RECIP: lambda d,a,dt,name: f"rcp.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.EXP2: lambda d,a,dt,name: f"ex2.approx.{name} {d}, {a};", Ops.LOG2: lambda d,a,dt,name: f"lg2.approx.{name} {d}, {a};",
-  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};", Ops.SQRT: lambda d,a,dt,name: f"sqrt.approx.{name} {d}, {a};",
+  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};", Ops.SQRT: lambda d,a,dt,name: f"sqrt.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.TRUNC: lambda d,a,dt,name: f"cvt.rzi.{name}.{name} {d}, {a};",
   Ops.SHR: lambda d,a,b,dt,name: f"shr.{name} {d}, {a}, {b};", Ops.SHL: lambda d,a,b,dt,name: f"shl.b{name[1:]} {d}, {a}, {b};",
   Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}.{name} {d}, {a}, {b};",
