@@ -18,7 +18,8 @@ asm_for_op: dict[Ops, Callable] = {
   # TRANSCENDENTAL>=2 takes no hardware approximation: rn is IEEE, the same on every nvidia gpu and in gpuocelot
   Ops.RECIP: lambda d,a,dt,name: f"rcp.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.EXP2: lambda d,a,dt,name: f"ex2.approx.{name} {d}, {a};", Ops.LOG2: lambda d,a,dt,name: f"lg2.approx.{name} {d}, {a};",
-  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};", Ops.SQRT: lambda d,a,dt,name: f"sqrt.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
+  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};",
+  Ops.SQRT: lambda d,a,dt,name: f"sqrt.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.TRUNC: lambda d,a,dt,name: f"cvt.rzi.{name}.{name} {d}, {a};",
   Ops.SHR: lambda d,a,b,dt,name: f"shr.{name} {d}, {a}, {b};", Ops.SHL: lambda d,a,b,dt,name: f"shl.b{name[1:]} {d}, {a}, {b};",
   Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}.{name} {d}, {a}, {b};",
@@ -141,8 +142,9 @@ class PTXRenderer(Renderer):
   extra_matcher = pm_narrow_uint + ptx_matcher
   def __init__(self, target:Target):
     super().__init__(target)
-    from tinygrad.runtime.support.compiler_cuda import NVPTXCompiler, PTXCompiler
-    self.compiler = (PTXCompiler if target.interface.startswith("MOCK") or target.device == "CUDA" else NVPTXCompiler)(target.arch)
+    from tinygrad.runtime.support.compiler_cuda import NVPTXCompiler, PTXCompiler, mock_nv_compiler
+    compiler = PTXCompiler if target.device == "CUDA" else mock_nv_compiler if target.interface.startswith("MOCK") else NVPTXCompiler
+    self.compiler = compiler(target.arch)
     self.tensor_cores = [x for x in tc.get_cuda(target.arch) if x.dtype_in in (dtypes.half, dtypes.float)]
     if int(target.arch[3:]) < 80: self.extra_matcher += PatternMatcher([(UPat((Ops.MAX, Ops.EXP2), dtype=dtypes.half, name="x"),
       lambda x: UOp(x.op, src=tuple(vv.cast(dtypes.float32) for vv in x.src), arg=x.arg).cast(dtypes.half))])

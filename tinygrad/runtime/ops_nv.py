@@ -254,9 +254,12 @@ class NVProgramData:
     if (NAK:=isinstance(Device.renderer_for(dev), NAKRenderer)):
       image = obj.lib[ctypes.sizeof(info:=mesa.struct_nak_shader_info.from_buffer_copy(obj.lib)):]
       regs, shmem, lcmem = info.num_gprs, round_up(info.cs.smem_size, 128), round_up(info.slm_size, 16)
-    elif mock: image = obj.lib.ljust(round_up(len(obj.lib), 4), b'\x00') # for MOCKGPU the lib is PTX code, not an elf
+    elif mock: # MOCKGPU runs ptx: the lib's own, or the one a cubin was built from
+      from tinygrad.runtime.support.compiler_cuda import mock_ptx
+      image = (lib:=mock_ptx(obj.lib)).ljust(round_up(len(lib), 4), b'\x00')
     else:
-      img, sections, relocs = elf_loader(obj.lib, force_section_align=128)
+      from tinygrad.runtime.support.compiler_cuda import cubin_for
+      img, sections, relocs = elf_loader(cubin_for(obj.lib, sm), force_section_align=128)
       image = bytes(img)
     prog_sz = len(image)
 
@@ -279,6 +282,9 @@ class NVProgramData:
         if typ == 2: self.relocs.append((apply_image_offset, rel_sym_offset, dtypes.uint64, 0, 0, 0)) # R_CUDA_64
         elif typ == 0x38: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 0, 0, 0))
         elif typ == 0x39: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 32, 0, 0))
+        elif typ == 0x3a: # R_CUDA_ABS47_34, sm_8x's CALL.ABS: target bits 2-48 in instruction bits 34-80
+          kept = int.from_bytes(image[apply_image_offset+4:apply_image_offset+12], "little")
+          self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint64, 2, 2, kept))
         elif typ == 0x4b: # R_CUDA_ABS55_16_34, sm_120's CALL.ABS: target bits 2-9 in instruction bits 16-23, bits 10-56 in instruction bits 34-80
           kept = int.from_bytes(image[apply_image_offset+4:apply_image_offset+12], "little")
           self.relocs += [(apply_image_offset + 2, rel_sym_offset, dtypes.uint8, 2, 0, 0),

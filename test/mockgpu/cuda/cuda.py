@@ -3,7 +3,7 @@ import ctypes, re
 from typing import Any, Callable
 from tinygrad.runtime.autogen import cuda
 from tinygrad.helpers import mv_address, round_up
-from test.mockgpu.helpers import ptx_run
+from test.mockgpu.helpers import ptx_run, ocelot_source
 
 memory:dict[int, bytearray] = {}
 modules:list[ctypes.Array] = [] # a function handle is the address of its module's ptx
@@ -45,8 +45,7 @@ def run_kernel(func:int, args:int, size:int, gx:int, gy:int, gz:int, lx:int, ly:
     vals.append(int.from_bytes(ctypes.string_at(args + off, n), "little"))
     off += n
   assert off <= size, f"a {size} byte parameter buffer holds no {off} bytes of parameters"
-  src = re.sub(r"\.target sm_\d+", ".target sm_50", src) # gpuocelot's ptx parser rejects targets past sm_5x
-  ptx_run(src.encode(), len(vals), (ctypes.c_void_p * len(vals))(*vals), lx, ly, lz, gx, gy, gz, smem)
+  ptx_run(ocelot_source(src), len(vals), (ctypes.c_void_p * len(vals))(*vals), lx, ly, lz, gx, gy, gz, smem)
   return True
 
 def cuInit(flags): return cuda.CUDA_SUCCESS
