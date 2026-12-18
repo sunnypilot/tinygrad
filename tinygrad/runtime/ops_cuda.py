@@ -117,7 +117,9 @@ class CUDADevice(Compiled):
   def function(self, lib:bytes, name:str) -> bytes:
     if DEBUG >= 5 and self.api is cuda: print("\n".join([f"{i+1:>3} {line}" for i, line in enumerate(pretty_ptx(lib.decode()).split("\n"))]))
     check(self.api.cuCtxSetCurrent(self.context))
-    check(self.api.cuModuleLoadData(ctypes.byref(module:=self.api.CUmodule()), lib))
+    from tinygrad.runtime.support.compiler_cuda import cubin_for
+    major, minor = divmod(int(self.arch[3:]), 10)
+    check(self.api.cuModuleLoadData(ctypes.byref(module:=self.api.CUmodule()), cubin_for(lib, major << 8 | minor)))
     check(self.api.cuModuleGetFunction(ctypes.byref(func:=self.api.CUfunction()), module, name.encode()))
     return bytes(func)
 
