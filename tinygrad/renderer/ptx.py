@@ -22,8 +22,10 @@ asm_for_op: dict[Ops, Callable] = {
   Ops.SQRT: lambda d,a,dt,name: f"sqrt.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.TRUNC: lambda d,a,dt,name: f"cvt.rzi.{name}.{name} {d}, {a};",
   Ops.SHR: lambda d,a,b,dt,name: f"shr.{name} {d}, {a}, {b};", Ops.SHL: lambda d,a,b,dt,name: f"shl.b{name[1:]} {d}, {a}, {b};",
-  Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}.{name} {d}, {a}, {b};",
-  Ops.MUL: lambda d,a,b,dt,name: f"{'and' if dt == dtypes.bool else 'mul'}{'.lo' if dtypes.is_int(dt) else ''}.{name} {d}, {a}, {b};",
+  # .rn keeps ptxas from contracting a mul and an add into one fma, which rounds once: results then differ from the ptx the mock runs
+  Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}{'.rn' if dtypes.is_float(dt) else ''}.{name} {d}, {a}, {b};",
+  Ops.MUL: lambda d,a,b,dt,name:
+    f"{'and' if dt == dtypes.bool else 'mul'}{'.lo' if dtypes.is_int(dt) else '.rn' if dtypes.is_float(dt) else ''}.{name} {d}, {a}, {b};",
   Ops.XOR: lambda d,a,b,dt,name: f"xor.pred {d}, {a}, {b};" if dt == dtypes.bool else f"xor.b{name[1:]} {d}, {a}, {b};",
   Ops.AND: lambda d,a,b,dt, name: f"and.pred {d}, {a}, {b};" if dt == dtypes.bool else f"and.b{name[1:]} {d}, {a}, {b};",
   Ops.OR: lambda d,a,b,dt, name: f"or.pred {d}, {a}, {b};" if dt == dtypes.bool else f"or.b{name[1:]} {d}, {a}, {b};",

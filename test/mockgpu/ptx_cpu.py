@@ -1,4 +1,4 @@
-import ctypes, hashlib, os, platform, re, subprocess, tempfile
+import ctypes, hashlib, os, pathlib, platform, re, subprocess, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from tinygrad.helpers import cache_dir
 
@@ -36,7 +36,6 @@ def _is_signed(ptx_type:str) -> bool: return ptx_type[0] == "s"
 class Translator:
   def __init__(self, source:str):
     self.registers: dict[str, str] = {}
-    self.params: list[str] = []
     self.shared: dict[str, int] = {}
     self.shared_size, self.barriers, self.body = 0, 0, []
     self.parse(source)
@@ -193,7 +192,6 @@ class Translator:
     if _is_float(source_type) and destination_type == source_type and modifiers == ["rzi"]:
       return f"{destination} = trunc{'f' if source_type == 'f32' else ''}({source});" if source_type != "f16" else \
         f"{destination} = (_Float16)truncf((float){source});"
-    if destination_type in ("u8", "s8"): return f"{destination} = ({C_TYPES[destination_type]}){source};"
     return f"{destination} = ({C_TYPES[destination_type]}){source};"
 
   def render(self) -> str:
@@ -243,19 +241,20 @@ worker_count = os.cpu_count() or 1
 workers = ThreadPoolExecutor(worker_count)
 
 def library(source:str) -> ctypes.CDLL | None:
-  key = hashlib.sha256(source.encode()).hexdigest()
+  key = hashlib.sha256(source.encode() + pathlib.Path(__file__).read_bytes() + " ".join(COMPILE_FLAGS).encode()).hexdigest()
   if key in libraries: return libraries[key]
   path = os.path.join(cache_dir, "ptx_cpu", f"{key}.so")
   if not os.path.exists(path):
-    try: c_source = Translator(source).render()
-    except Unsupported:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+      c_source = Translator(source).render()
+      with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
+        with open(c_path := os.path.join(directory, "kernel.c"), "w") as file: file.write(c_source)
+        subprocess.run([os.getenv("CC", "clang"), *COMPILE_FLAGS, c_path, "-o", built := os.path.join(directory, "kernel.so"), "-lm"], check=True)
+        os.replace(built, path)
+    except Exception: # anything the translator does not cover runs on gpuocelot
       libraries[key] = None
       return None
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
-      with open(c_path := os.path.join(directory, "kernel.c"), "w") as file: file.write(c_source)
-      subprocess.run([os.getenv("CC", "clang"), *COMPILE_FLAGS, c_path, "-o", built := os.path.join(directory, "kernel.so"), "-lm"], check=True)
-      os.replace(built, path)
   libraries[key] = ctypes.CDLL(path)
   libraries[key].run_blocks.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 5 + [ctypes.c_long] * 2
   return libraries[key]

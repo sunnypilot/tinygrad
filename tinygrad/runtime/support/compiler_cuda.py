@@ -131,4 +131,6 @@ class MockNVPTXCompiler(NVPTXCompiler):
 def mock_nv_compiler(arch:str) -> PTXCompiler:
   if OSX or int(arch[3:]) < 75: return PTXCompiler(arch) # nvJitLink builds no cubins under sm_75, the mock's default is sm_50
   try: return MockNVPTXCompiler(arch)
-  except Exception: return PTXCompiler(arch) # no nvJitLink: the mock runs ptx, which only the mock can load
+  except Exception:
+    if getenv("NVJITLINK_PATH"): raise # a build that ships cubins must not quietly ship ptx
+    return PTXCompiler(arch) # no nvJitLink: the mock runs ptx, which only the mock can load
