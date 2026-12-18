@@ -54,6 +54,9 @@ elf.link_sym = lambda sym, *args: ctypes.cast(mockgpu_ioctl, ctypes.c_void_p).va
 @mock_callback
 def mockgpu_progress(_:int): # compiled spin loops wait on the gpus, which run only when called
   for d in drivers: d.progress()
+  if "CUDA" in mocked: # the cuda mock's streams run on its api calls, a host spin on a signal makes none
+    from test.mockgpu.cuda import cuda
+    cuda.progress()
 setattr(libc.dll, "mockgpu_progress", mockgpu_progress)
 
 def kick_gpus(body:UOp, loop:UOp, cond:UOp) -> UOp|None: # each iteration of a spin loop runs the gpus, the qcom mock runs them on submit

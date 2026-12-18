@@ -3,7 +3,7 @@ import ctypes, re
 from typing import Any, Callable
 from tinygrad.runtime.autogen import cuda
 from tinygrad.helpers import mv_address, round_up
-from test.mockgpu.helpers import ptx_run
+from test.mockgpu.helpers import ptx_run, ocelot_source
 
 memory:dict[int, bytearray] = {}
 modules:list[ctypes.Array] = [] # a function handle is the address of its module's ptx
@@ -14,15 +14,18 @@ def out(p, value, t=ctypes.c_uint64) -> int:
   return cuda.CUDA_SUCCESS
 def handle(p) -> int: return ctypes.cast(p, ctypes.c_void_p).value or 0
 
-def enqueue(stream, work:Callable[[], Any]) -> int:
-  streams[handle(stream)].append(work)
-  progress = True
-  while progress: # run whatever can proceed, a stream waits at its head
-    progress = False
+def progress() -> None: # run whatever can proceed, a stream waits at its head
+  moved = True
+  while moved:
+    moved = False
     for q in streams.values():
       while q and q[0]():
         q.pop(0)
-        progress = True
+        moved = True
+
+def enqueue(stream, work:Callable[[], Any]) -> int:
+  streams[handle(stream)].append(work)
+  progress()
   return cuda.CUDA_SUCCESS
 
 def alloc(p, size:int) -> int:
@@ -42,7 +45,7 @@ def run_kernel(func:int, args:int, size:int, gx:int, gy:int, gz:int, lx:int, ly:
     vals.append(int.from_bytes(ctypes.string_at(args + off, n), "little"))
     off += n
   assert off <= size, f"a {size} byte parameter buffer holds no {off} bytes of parameters"
-  ptx_run(src.encode(), len(vals), (ctypes.c_void_p * len(vals))(*vals), lx, ly, lz, gx, gy, gz, smem)
+  ptx_run(ocelot_source(src), len(vals), (ctypes.c_void_p * len(vals))(*vals), lx, ly, lz, gx, gy, gz, smem)
   return True
 
 def cuInit(flags): return cuda.CUDA_SUCCESS

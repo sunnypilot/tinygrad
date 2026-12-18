@@ -5,7 +5,7 @@ from tinygrad.renderer import tc, Renderer, with_storage
 from tinygrad.uop.ops import Ops, UOp, PatternMatcher, UPat, GroupOp
 from tinygrad.dtype import dtypes, DType, AddrSpace
 from tinygrad.renderer.cstyle import CUDARenderer, pm_narrow_uint
-from tinygrad.helpers import flatten, prod, unwrap, Target
+from tinygrad.helpers import flatten, prod, unwrap, Target, TRANSCENDENTAL
 
 def render_val(x, dtype):
   if dtypes.is_float(dtype):
@@ -15,13 +15,17 @@ def render_val(x, dtype):
   return str(int(x)) + ("U" if dtypes.is_unsigned(dtype) else "")
 
 asm_for_op: dict[Ops, Callable] = {
-  Ops.RECIP: lambda d,a,dt,name: f"rcp.approx.{name} {d}, {a};",
+  # TRANSCENDENTAL>=2 takes no hardware approximation: rn is IEEE, the same on every nvidia gpu and in gpuocelot
+  Ops.RECIP: lambda d,a,dt,name: f"rcp.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.EXP2: lambda d,a,dt,name: f"ex2.approx.{name} {d}, {a};", Ops.LOG2: lambda d,a,dt,name: f"lg2.approx.{name} {d}, {a};",
-  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};", Ops.SQRT: lambda d,a,dt,name: f"sqrt.approx.{name} {d}, {a};",
+  Ops.SIN: lambda d,a,dt,name: f"sin.approx.{name} {d}, {a};",
+  Ops.SQRT: lambda d,a,dt,name: f"sqrt.{'rn' if TRANSCENDENTAL>=2 else 'approx'}.{name} {d}, {a};",
   Ops.TRUNC: lambda d,a,dt,name: f"cvt.rzi.{name}.{name} {d}, {a};",
   Ops.SHR: lambda d,a,b,dt,name: f"shr.{name} {d}, {a}, {b};", Ops.SHL: lambda d,a,b,dt,name: f"shl.b{name[1:]} {d}, {a}, {b};",
-  Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}.{name} {d}, {a}, {b};",
-  Ops.MUL: lambda d,a,b,dt,name: f"{'and' if dt == dtypes.bool else 'mul'}{'.lo' if dtypes.is_int(dt) else ''}.{name} {d}, {a}, {b};",
+  # .rn keeps ptxas from contracting a mul and an add into one fma, which rounds once: results then differ from the ptx the mock runs
+  Ops.ADD: lambda d,a,b,dt,name: f"{'or' if dt == dtypes.bool else 'add'}{'.rn' if dtypes.is_float(dt) else ''}.{name} {d}, {a}, {b};",
+  Ops.MUL: lambda d,a,b,dt,name:
+    f"{'and' if dt == dtypes.bool else 'mul'}{'.lo' if dtypes.is_int(dt) else '.rn' if dtypes.is_float(dt) else ''}.{name} {d}, {a}, {b};",
   Ops.XOR: lambda d,a,b,dt,name: f"xor.pred {d}, {a}, {b};" if dt == dtypes.bool else f"xor.b{name[1:]} {d}, {a}, {b};",
   Ops.AND: lambda d,a,b,dt, name: f"and.pred {d}, {a}, {b};" if dt == dtypes.bool else f"and.b{name[1:]} {d}, {a}, {b};",
   Ops.OR: lambda d,a,b,dt, name: f"or.pred {d}, {a}, {b};" if dt == dtypes.bool else f"or.b{name[1:]} {d}, {a}, {b};",
@@ -140,8 +144,9 @@ class PTXRenderer(Renderer):
   extra_matcher = pm_narrow_uint + ptx_matcher
   def __init__(self, target:Target):
     super().__init__(target)
-    from tinygrad.runtime.support.compiler_cuda import NVPTXCompiler, PTXCompiler
-    self.compiler = (PTXCompiler if target.interface.startswith("MOCK") or target.device == "CUDA" else NVPTXCompiler)(target.arch)
+    from tinygrad.runtime.support.compiler_cuda import NVPTXCompiler, PTXCompiler, mock_nv_compiler
+    compiler = PTXCompiler if target.device == "CUDA" else mock_nv_compiler if target.interface.startswith("MOCK") else NVPTXCompiler
+    self.compiler = compiler(target.arch)
     self.tensor_cores = [x for x in tc.get_cuda(target.arch) if x.dtype_in in (dtypes.half, dtypes.float)]
     if int(target.arch[3:]) < 80: self.extra_matcher += PatternMatcher([(UPat((Ops.MAX, Ops.EXP2), dtype=dtypes.half, name="x"),
       lambda x: UOp(x.op, src=tuple(vv.cast(dtypes.float32) for vv in x.src), arg=x.arg).cast(dtypes.half))])
