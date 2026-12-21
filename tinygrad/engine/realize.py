@@ -92,6 +92,7 @@ class ExecContext:
   wait: bool = False
   timeout: int|None = None
   cache: bool = True
+  launches: dict|None = None
 
 def _resolve(b:UOp, inputs:tuple[UOp, ...]) -> UOp:
   if b.op in (Ops.MSELECT, Ops.SHRINK, Ops.BITCAST, Ops.GETADDR): return b.replace(src=(_resolve(b.src[0], inputs), *b.src[1:]))
@@ -99,12 +100,10 @@ def _resolve(b:UOp, inputs:tuple[UOp, ...]) -> UOp:
   return inputs[b.arg.slot] if b.op is Ops.PARAM else b
 def _buffer(b:UOp, inputs:tuple[UOp, ...]) -> Buffer: return cast(Buffer, _resolve(b, inputs).buffer)
 
-jit_launches: dict[tuple, Any] = {}
-
 def exec_copy(ctx:ExecContext, call:UOp, ast:UOp) -> list[float|None]:
-  if not ctx.jit or (copy_buffers:=jit_launches.get(launch_key:=(call, ctx.input_uops))) is None:
+  if ctx.launches is None or (copy_buffers:=ctx.launches.get(call)) is None:
     copy_buffers = [_buffer(b, ctx.input_uops).ensure_allocated() for b in get_call_arg_uops(call)[:2]]
-    if ctx.jit: jit_launches[launch_key] = copy_buffers
+    if ctx.launches is not None: ctx.launches[call] = copy_buffers
   dest, src = copy_buffers
   if dest.get_storage().host is not None and src.get_storage().host is not None:
     for b in (dest, src): b.allocator.dev.synchronize()
@@ -117,7 +116,7 @@ def exec_kernel(ctx:ExecContext, call:UOp, ast:UOp, device:str|None=None) -> lis
   if device is None:
     device = to_tuple(get_call_arg_uops(call)[0].device)[0]
     if device.split(":")[0] in HOST_DEVS: Device[device].synchronize(ctx.timeout)
-  if ctx.jit and ctx.cache and (launch:=jit_launches.get((call, ctx.input_uops, device))) is not None:
+  if ctx.launches is not None and ctx.cache and (launch:=ctx.launches.get((call, device))) is not None:
     rt, args, variable_args, dims = launch
     try:
       for position, name in variable_args: args[position] = ctx.var_vals[name]
@@ -132,10 +131,10 @@ def exec_kernel(ctx:ExecContext, call:UOp, ast:UOp, device:str|None=None) -> lis
     launch_dims = ast.arg.launch_dims(call)
     global_sz, local_sz = (tuple(sym_infer(x, ctx.var_vals) for x in dims) for dims in launch_dims)
   except KeyError as e: raise RuntimeError(f"unbound Variable {e}") from None
-  if ctx.jit and ctx.cache:
+  if ctx.launches is not None and ctx.cache:
     variable_args = [(position, a.expr) for position, p in enumerate(ast.kernel_params) if p.addrspace is AddrSpace.ALU and (a:=call.scalar_arg(p)).is_variable]
     static_dims = all(isinstance(x, int) for dims in launch_dims for x in dims)
-    jit_launches[(call, ctx.input_uops, device)] = (rt, list(args), variable_args, (global_sz, local_sz) if static_dims else None)
+    ctx.launches[(call, device)] = (rt, list(args), variable_args, (global_sz, local_sz) if static_dims else None)
   return [rt(*args, global_size=global_sz, local_size=local_sz, wait=ctx.wait, timeout=ctx.timeout)]
 
 def exec_validate(ctx:ExecContext, call:UOp, ast:UOp) -> list[float|None]:
@@ -189,10 +188,11 @@ def link_linear(linear:UOp, input_uops:list[UOp]|None=None) -> UOp:
   for d in devices_of(linear): Device[d]
   return hcq_link(linear, input_uops=input_uops)
 
-def run_linear(linear:UOp, var_vals:dict[str, int]|None=None, input_uops:Sequence[UOp]=(), update_stats=True, jit=False, wait=False):
+def run_linear(linear:UOp, var_vals:dict[str, int]|None=None, input_uops:Sequence[UOp]=(), update_stats=True, jit=False, wait=False,
+               launches:dict|None=None):
   assert linear.op is Ops.LINEAR, f"run_linear calls on {linear.op}"
   if len(linear.src) == 0: return
-  ctx = ExecContext(var_vals or {}, tuple(input_uops), update_stats, jit, wait or DEBUG>=2)
+  ctx = ExecContext(var_vals or {}, tuple(input_uops), update_stats, jit, wait or DEBUG>=2, launches=launches)
   for call in linear.src: track_stats(ctx, call.without_after, perf_counter_us(), pm_exec.rewrite(call.without_after, ctx))
 
 def time_call(call:UOp, var_vals:dict[str, int]|None=None, timeout:int|None=None, clear_l2:bool=False) -> Iterator[float]:
