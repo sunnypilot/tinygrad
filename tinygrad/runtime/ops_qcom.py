@@ -16,7 +16,6 @@ from tinygrad.engine.realize import get_call_kernel_args
 if getenv("IOCTL"): import extra.qcom_gpu_driver.opencl_ioctl  # noqa: F401  # pylint: disable=unused-import
 
 BUFTYPE_BUF, BUFTYPE_TEX, BUFTYPE_IBO = 0, 1, 2
-BARRIER_ELISION = getenv("QCOM_BARRIER_ELISION", 0)
 
 @functools.cache
 def dcache_flush():
@@ -71,10 +70,6 @@ class QCOMComputeQueue(HWQueue):
     if sync: self.cmd(mesa.CP_WAIT_FOR_IDLE)
 
   def memory_barrier(self): self._cache_flush(write_back=True, invalidate=True, sync=True, memsync=True)
-
-  def exec_barrier(self):
-    if BARRIER_ELISION >= 2: self.cmd(mesa.CP_WAIT_FOR_IDLE)
-    if BARRIER_ELISION >= 1: self._cache_flush(write_back=BARRIER_ELISION >= 2, invalidate=False, sync=True, memsync=False)
 
   def signal(self, signal:UOp, value:UOp):
     self.cmd(mesa.CP_WAIT_FOR_IDLE)
@@ -138,7 +133,7 @@ class QCOMComputeQueue(HWQueue):
     self.reg(mesa.REG_A6XX_SP_PERFCTR_SHADER_MASK, qreg.a6xx_sp_perfctr_shader_mask(cs=True))
     self.reg(mesa.REG_A6XX_TPL1_MODE_CNTL, qreg.a6xx_tpl1_mode_cntl(isammode=mesa.ISAMMODE_GL if data.NIR else mesa.ISAMMODE_CL))
     self.reg(mesa.REG_A6XX_TPL1_DBG_ECO_CNTL, 0)
-    if not BARRIER_ELISION: self.cmd(mesa.CP_WAIT_FOR_IDLE)
+    self.cmd(mesa.CP_WAIT_FOR_IDLE)
 
     self.reg(mesa.REG_A6XX_SP_CS_NDRANGE_0,
              qreg.a6xx_sp_cs_ndrange_0(kerneldim=3, localsizex=local_size[0] - 1, localsizey=local_size[1] - 1, localsizez=local_size[2] - 1),
@@ -193,7 +188,7 @@ class QCOMComputeQueue(HWQueue):
                qreg.cp_exec_cs_1(ngroups_x=global_size[0]), qreg.cp_exec_cs_2(ngroups_y=global_size[1]), qreg.cp_exec_cs_3(_ngroups_z=global_size[2]))
     else: self.cmd(mesa.CP_RUN_OPENCL, 0)
 
-    if BARRIER_ELISION < 2: self._cache_flush(write_back=True, invalidate=False, sync=False, memsync=False)
+    self._cache_flush(write_back=True, invalidate=False, sync=False, memsync=False)
 
   def submit(self, cmdbuf:UOp) -> UOp:
     ib, ib_off = unwrap_view(cmdbuf)
