@@ -1,4 +1,4 @@
-import hashlib, tempfile, ctypes, re, pathlib
+import hashlib, tempfile, ctypes, re, pathlib, struct
 from tinygrad.helpers import to_char_p_p, colored, getenv, system, OSX
 from tinygrad.runtime.support.c import init_c_var
 from tinygrad.runtime.autogen import nvrtc, nvjitlink as jitlink
@@ -90,10 +90,47 @@ class NVPTXCompiler(PTXCompiler):
     super().__init__(arch, cache_key="nv_ptx")
   def compile(self, src:str) -> bytes:
     if OSX: return self.compile_server(src, self.compiler_process)
-    jitlink_check(jitlink.nvJitLinkCreate(handle := jitlink.nvJitLinkHandle(), 1, to_char_p_p([f'-arch={self.arch}'.encode()])), handle)
-    jitlink_check(jitlink.nvJitLinkAddData(handle, jitlink.NVJITLINK_INPUT_PTX, ptxsrc:=super().compile(src), len(ptxsrc), "<null>".encode()), handle)
-    jitlink_check(jitlink.nvJitLinkComplete(handle), handle)
-    data = _get_bytes(handle, jitlink.nvJitLinkGetLinkedCubin, jitlink.nvJitLinkGetLinkedCubinSize, jitlink_check)
-    jitlink_check(jitlink.nvJitLinkDestroy(handle))
-    return data
+    return jitlink_cubin(super().compile(src), self.arch)
   def disassemble(self, lib:bytes): cuda_disassemble(lib, self.arch)
+
+def jitlink_cubin(ptx:bytes, arch:str) -> bytes:
+  jitlink_check(jitlink.nvJitLinkCreate(handle := jitlink.nvJitLinkHandle(), 1, to_char_p_p([f'-arch={arch}'.encode()])), handle)
+  jitlink_check(jitlink.nvJitLinkAddData(handle, jitlink.NVJITLINK_INPUT_PTX, ptx, len(ptx), "<null>".encode()), handle)
+  jitlink_check(jitlink.nvJitLinkComplete(handle), handle)
+  data = _get_bytes(handle, jitlink.nvJitLinkGetLinkedCubin, jitlink.nvJitLinkGetLinkedCubinSize, jitlink_check)
+  jitlink_check(jitlink.nvJitLinkDestroy(handle))
+  return data
+
+# a cubin runs on its own major architecture only: ampere and ada run sm_80's, blackwell sm_120's
+FAT_CUBIN_ARCHS, FAT_CUBIN_MAGIC = ("sm_80", "sm_120"), b"TGFATCUB"
+def fat_cubin(cubins:dict[str, bytes]) -> bytes:
+  table, offset = [], 8 + 4 + 12 * len(cubins)
+  for arch, cubin in cubins.items(): table, offset = table + [struct.pack("<III", int(arch[3:]), offset, len(cubin))], offset + len(cubin)
+  return FAT_CUBIN_MAGIC + struct.pack("<I", len(cubins)) + b"".join(table) + b"".join(cubins.values())
+def cubin_for(lib:bytes, sm_version:int) -> bytes:
+  if lib[:8] != FAT_CUBIN_MAGIC: return lib
+  cubins = {arch: lib[offset:offset+size] for arch, offset, size in struct.iter_unpack("<III", lib[12:12 + 12 * struct.unpack_from("<I", lib, 8)[0]])}
+  if (arch:=120 if sm_version >= 0xa04 else 80 if 0x800 <= sm_version < 0x900 else None) not in cubins:
+    raise RuntimeError(f"no cubin for sm_version {sm_version:#x} in {sorted(cubins)}")
+  return cubins[arch]
+
+def mock_ptx_path(lib:bytes) -> pathlib.Path: return pathlib.Path(tempfile.gettempdir()) / "tinygrad_mock_ptx" / hashlib.sha256(lib).hexdigest()
+def mock_ptx(lib:bytes) -> bytes: return mock_ptx_path(lib).read_bytes() if lib[:4] == b"\x7fELF" or lib[:8] == FAT_CUBIN_MAGIC else lib
+
+class MockNVPTXCompiler(NVPTXCompiler):
+  def __init__(self, arch:str):
+    super().__init__(arch)
+    self.cachekey = None # a cached lib would come back without its ptx file
+  def compile(self, src:str) -> bytes:
+    ptx = PTXCompiler.compile(self, src)
+    lib = fat_cubin({arch: jitlink_cubin(ptx, arch) for arch in FAT_CUBIN_ARCHS if int(arch[3:]) >= int(self.arch[3:])})
+    (path:=mock_ptx_path(lib)).parent.mkdir(exist_ok=True)
+    path.write_bytes(ptx) # the mock runs the ptx, compile workers are other processes
+    return lib
+
+def mock_nv_compiler(arch:str) -> PTXCompiler:
+  if OSX or int(arch[3:]) < 75: return PTXCompiler(arch) # nvJitLink builds no cubins under sm_75, the mock's default is sm_50
+  try: return MockNVPTXCompiler(arch)
+  except Exception:
+    if getenv("NVJITLINK_PATH"): raise # a build that ships cubins must not quietly ship ptx
+    return PTXCompiler(arch) # no nvJitLink: the mock runs ptx, which only the mock can load

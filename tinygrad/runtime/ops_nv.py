@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 from tinygrad.runtime.support.hcq2 import HWQueue, patch, to_name, unwrap_view, make_submit, timeline, HCQInfo, lower_call, hcq_link
 from tinygrad.runtime.support.hcq2 import layout_args, make_program, ins
 from tinygrad.runtime.support.memory import MMIOInterface, BumpAllocator
-from tinygrad.runtime.support.system import FileIOInterface, filter_visible_devices, PCIIfaceBase, MAP_FIXED
+from tinygrad.runtime.support.system import FileIOInterface, filter_visible_devices, PCIIfaceBase, USBPCIDevice, MAP_FIXED
+from tinygrad.runtime.support.usb import USB3
 from tinygrad.uop.ops import Ops, UOp, UPat, PatternMatcher, KernelInfo, uopfunc
 from tinygrad.engine.realize import get_call_kernel_args, run_linear
 from tinygrad.codegen.compile import get_call_arg_uops, lower_and_compile
@@ -246,16 +247,19 @@ class NVProgramData:
   def __init__(self, dev:str, obj:TinyELF):
     name, signature, mock, sm = obj.name, obj.signature, Device.target_for(dev).interface == "MOCK", sm_version_for(dev)
     self.constbufs: dict[int, tuple[int, int]] = {0: (0, 0x160)} # dict[constbuf index, tuple[offset in the image, size]]
-    self.relocs: list[tuple[int, int, DType, int]] = [] # (byte offset in the image, symbol offset, width, shift) of the program's address
+    self.relocs: list[tuple[int, int, DType, int, int, int]] = [] # (image offset, symbol offset, width, right shift, left shift, kept bits)
     self.prog_off, self.cbuf_0, sections, relocs = 0, [], list[Any](), list[Any]()
     image:bytes = obj.lib
 
     if (NAK:=isinstance(Device.renderer_for(dev), NAKRenderer)):
       image = obj.lib[ctypes.sizeof(info:=mesa.struct_nak_shader_info.from_buffer_copy(obj.lib)):]
       regs, shmem, lcmem = info.num_gprs, round_up(info.cs.smem_size, 128), round_up(info.slm_size, 16)
-    elif mock: image = obj.lib.ljust(round_up(len(obj.lib), 4), b'\x00') # for MOCKGPU the lib is PTX code, not an elf
+    elif mock: # MOCKGPU runs ptx: the lib's own, or the one a cubin was built from
+      from tinygrad.runtime.support.compiler_cuda import mock_ptx
+      image = (lib:=mock_ptx(obj.lib)).ljust(round_up(len(lib), 4), b'\x00')
     else:
-      img, sections, relocs = elf_loader(obj.lib, force_section_align=128)
+      from tinygrad.runtime.support.compiler_cuda import cubin_for
+      img, sections, relocs = elf_loader(cubin_for(obj.lib, sm), force_section_align=128)
       image = bytes(img)
     prog_sz = len(image)
 
@@ -273,10 +277,18 @@ class NVProgramData:
             elif sh.name == ".nv.info" and param == 0x2f: regs = struct.unpack_from("II", data)[1] # EIATTR_REGCOUNT
 
       # These reloc types are CUDA-specific: they all want the program's own address, which is only known once the linear links.
-      for apply_image_offset, rel_sym_offset, typ, _ in relocs:
-        if typ == 2: self.relocs.append((apply_image_offset, rel_sym_offset, dtypes.uint64, 0)) # R_CUDA_64
-        elif typ == 0x38: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 0))
-        elif typ == 0x39: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 32))
+      for apply_image_offset, rel_sym_offset, typ, addend in relocs:
+        rel_sym_offset += addend # a call's return address is the caller's symbol plus an addend
+        if typ == 2: self.relocs.append((apply_image_offset, rel_sym_offset, dtypes.uint64, 0, 0, 0)) # R_CUDA_64
+        elif typ == 0x38: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 0, 0, 0))
+        elif typ == 0x39: self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint32, 32, 0, 0))
+        elif typ == 0x3a: # R_CUDA_ABS47_34, sm_8x's CALL.ABS: target bits 2-48 in instruction bits 34-80
+          kept = int.from_bytes(image[apply_image_offset+4:apply_image_offset+12], "little")
+          self.relocs.append((apply_image_offset + 4, rel_sym_offset, dtypes.uint64, 2, 2, kept))
+        elif typ == 0x4b: # R_CUDA_ABS55_16_34, sm_120's CALL.ABS: target bits 2-9 in instruction bits 16-23, bits 10-56 in instruction bits 34-80
+          kept = int.from_bytes(image[apply_image_offset+4:apply_image_offset+12], "little")
+          self.relocs += [(apply_image_offset + 2, rel_sym_offset, dtypes.uint8, 2, 0, 0),
+                          (apply_image_offset + 4, rel_sym_offset, dtypes.uint64, 10, 2, kept)]
         else: raise RuntimeError(f"unknown NV reloc {typ}")
 
       # Minimum cbuf_0 size for driver params: Blackwell needs index 223 (224 entries), older GPUs need index 11 (12 entries)
@@ -326,7 +338,7 @@ class NVProgramData:
 def nv_build_program(prg:UOp, devs:tuple[str, ...]) -> tuple[NVProgramData, UOp]:
   data = NVProgramData(devs[0], TinyELF.from_program(prg))
   buf = make_program(prg, len(data.image), devs[0])
-  rows = [(off, ((buf.getaddr(devs) + sym) >> sh).ccast(dt)) for off, sym, dt, sh in data.relocs]
+  rows = [(off, ((((buf.getaddr(devs) + sym) >> sh) << left) | kept).ccast(dt)) for off, sym, dt, sh, left, kept in data.relocs]
   return data, patch(buf, rows, data.image)
 
 class NVAllocator(Allocator['NVDevice']):
@@ -547,7 +559,9 @@ class PCIIface(PCIIfaceBase):
     if NVKIface.root is not None: raise RuntimeError("Cannot use PCIIface after NVKIface has been initialized (would corrupt UVM memory)")
     super().__init__(dev, dev_id, vendor=0x10de, devices=((0xff00, (0x2200,0x2400,0x2500,0x2600,0x2700,0x2800,0x2b00,0x2c00,0x2d00,0x2f00)),),
       base_class=0x03, vram_bar=1, va_start=NVMemoryManager.va_allocator.base, va_size=NVMemoryManager.va_allocator.size, dev_impl_t=NVDev)
+    self._init_rm()
 
+  def _init_rm(self):
     self.root, self.gpu_instance = 0xc1000000, 0
     self.rm_alloc(0, nv_gpu.NV01_ROOT, nv_gpu.NV0000_ALLOC_PARAMETERS())
 
@@ -570,6 +584,23 @@ class PCIIface(PCIIfaceBase):
     for _ in self.dev_impl.gsp.stat_q.read_resp(): pass
     if self.dev_impl.is_err_state: raise RuntimeError("Device fault detected")
 
+class USBIface(PCIIface):
+  def __init__(self, dev, dev_id): # pylint: disable=super-init-not-called
+    if dev_id >= len(visible:=filter_visible_devices(USB3.list_devices(0xADD1, 0x0001) + USB3.list_devices(0x3801, 0x0001), "NV")):
+      raise RuntimeError(f"NV:{dev_id} does not exist ({len(visible)} usb bridges available)")
+    self.dev, self.pci_dev, self.vram_bar, self.count = dev, USBPCIDevice("NV", *visible[dev_id]), 1, len(visible)
+    if (vendor:=self.pci_dev.read_config(0, 2)) != 0x10de:
+      os.close(self.pci_dev.lock_fd) # free the bridge for the amd driver
+      raise RuntimeError(f"the gpu behind the usb bridge is vendor {vendor:#x}, not nvidia")
+    self.dev_impl = NVDev(self.pci_dev)
+    self._init_rm()
+
+  def alloc(self, size:int, host=False, uncached=False, cpu_access=False, contiguous=False, force_devmem=False, zero=False,
+            **kwargs) -> BufferStorage:
+    # the bridge's 512KB sram is the only memory the gpu reaches upstream, gsp's queues take it: everything else lives in vram
+    return super().alloc(size, host=False, uncached=uncached, cpu_access=cpu_access or host, contiguous=contiguous, force_devmem=True, zero=zero,
+                         **kwargs)
+
 class MOCKIface(NVKIface): pass
 
 Compiled.pm_encode += PatternMatcher([
@@ -580,7 +611,7 @@ Compiled.pm_encode += PatternMatcher([
 
 class NVDevice(Compiled):
   renderers = [CUDARenderer, PTXRenderer, NVCCRenderer, NAKRenderer]
-  ifaces = [NVKIface, PCIIface, MOCKIface]
+  ifaces = [NVKIface, PCIIface, USBIface, MOCKIface]
   sleep_timeout_ms = 200
 
   def is_nvd(self) -> bool: return isinstance(self.iface, PCIIface)
