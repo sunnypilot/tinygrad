@@ -138,6 +138,8 @@ class TestCompile(unittest.TestCase):
       self.assertLessEqual(diff.max(), 1)
       self.assertGreater((diff == 0).mean(), 0.999)
 
+    g = np.linspace(0, 2, 1 << 20)
+    fold = np.arctan(g[np.argmax(g * (1 + lenses["ar_ox_narrow"]["k1"] * g * g))])  # rays further out land back on other rays' pixels
     py, px = np.mgrid[:dst.height, :dst.width] + 0.5
     for cam in ("wide", "narrow"):
       x, y, z = unproject(px, py, lenses[f"os_{cam}"])
@@ -150,11 +152,10 @@ class TestCompile(unittest.TestCase):
       assert_close(idx % src.stride, wx, w_ok)
       assert_close(idx // src.stride, wy, w_ok)
       np.testing.assert_array_equal(invalid[~w_edge & (np.abs(zw - zmin) > 1e-4)], ~w_ok[~w_edge & (np.abs(zw - zmin) > 1e-4)])
-      if cam == "wide": continue  # only the narrow output blends in the narrow
       with np.errstate(divide="ignore", invalid="ignore"):
         nx, ny = project(x, y, z, lenses["ar_ox_narrow"])
         nxi, nyi, n_in, n_edge = sample(nx, ny)
-      n_ok = n_in & (z > 0)
+      n_ok = n_in & (np.arctan2(np.hypot(x, y), z) < fold)
       assert_close(pn % src.stride, nxi, n_ok)
       assert_close(pn // src.stride, nyi, n_ok)
       # the narrow fades out over `feather` comma 4 px before its edge: 3X narrow px over the two narrow lenses' focal ratio
