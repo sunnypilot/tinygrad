@@ -201,7 +201,9 @@ class MockUSB3:
     assert len(data) == size
     if op == "sram_write":
       ctrl, (host_addr, region_size) = next((ca, r) for ca, r in self.state._dma_regions.items() if ca <= address < ca + r[1])
-      ctypes.memmove(host_addr + (address - ctrl), data, min(len(data), region_size - (address - ctrl)))
+      target, length = host_addr + (address - ctrl), min(len(data), region_size - (address - ctrl))
+      ctypes.memmove(target, data, max(length - 4, 0))
+      ctypes.memmove(target + max(length - 4, 0), data[max(length - 4, 0):length], min(length, 4)) # the sentinel a shader polls lands last
       self.state.driver._emulate_execute()  # landed data may un-stall a ring polling on it (e.g. copyin sentinels)
     elif op == "pcie_write": self.state._pcie_write(address, data)
     else: raise RuntimeError(f"cannot bulk write for {op}")

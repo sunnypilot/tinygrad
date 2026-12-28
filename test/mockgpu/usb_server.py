@@ -1,5 +1,6 @@
 # Serve test/mockgpu's usb gpu to a program that runs its real usb path (DEV=USB+AMD) through libusb_mock.c. 
 import os, sys, socket, struct, subprocess, tempfile, threading, time, traceback, pathlib
+from typing import Callable
 if sys.platform == "darwin":
   from tinygrad.runtime.autogen import libc
   def _memfd_create(name, flags):
@@ -13,6 +14,7 @@ from test.mockgpu.usb import MockUSB3
 CTRL_OUT, CTRL_IN, BULK_OUT, BULK_IN, PROGRESS = range(1, 6)
 LIBUSB_ERROR_IO = -1
 CHUNK_FENCE = 0xA800 # usb.py's usb_fence in the controller's memory
+STUCK_GPU_SECONDS = 600
 
 class ThreadedDriver(AMUSBDriver): # a copy kernel can spin on a chunk the host has yet to send, so the gpu can't run inside the host's call
   def __init__(self):
@@ -34,13 +36,17 @@ class ThreadedDriver(AMUSBDriver): # a copy kernel can spin on a chunk the host 
 
 class ThreadedUSB3(MockUSB3): # the host gives up on a gpu that is slow to answer: a read waits for the emulator instead
   sent_chunks = 0
-  def _wait_idle(self):
-    while self.state.driver.busy: time.sleep(0.0001)
+  def _wait_while_busy(self, unfinished:Callable[[], bool]=lambda: True):
+    deadline = time.monotonic() + STUCK_GPU_SECONDS
+    while self.state.driver.busy and unfinished():
+      if time.monotonic() > deadline: raise RuntimeError("the emulated gpu is stuck")
+      time.sleep(0.0001)
+    if self.state.driver.failed: raise RuntimeError("the emulated gpu failed")
   def _wait_chunks(self):
-    while self.state.driver.busy and self.state._xram_read(CHUNK_FENCE, 1)[0] != self.sent_chunks & 0xFF: time.sleep(0.0001)
+    self._wait_while_busy(lambda: self.state._xram_read(CHUNK_FENCE, 1)[0] != self.sent_chunks & 0xFF)
   def control_write(self, request:int, value:int=0, index:int=0, data:bytes=b'', timeout:int=1000):
     if request == 0xE5 and value == CHUNK_FENCE: self.sent_chunks = 0
-    if request == 0xF0 and index != 1 and not value & 0x40: self._wait_idle()
+    if request == 0xF0 and index != 1 and not value & 0x40: self._wait_while_busy()
     super().control_write(request, value, index, data, timeout)
   def control_read(self, request:int, length:int, value:int=0, index:int=0, timeout:int=1000) -> memoryview:
     if request == 0xE4 and value == CHUNK_FENCE: self._wait_chunks()
@@ -100,7 +106,7 @@ def main(cmd:list[str]) -> int:
       except socket.timeout: continue
       conn.settimeout(None)
       with conn: serve(conn, driver, usb)
-    return child.wait()
+    return child.wait() or int(driver.failed)
 
 if __name__ == "__main__":
   if len(sys.argv) < 2: sys.exit("usage: usb_server.py COMMAND...")
