@@ -53,6 +53,7 @@ class MockMMU:
     for va, (pa, sz, is_sys) in new_tlb.items():
       old = self.tlb.get(va)
       if not is_sys and (old is None or old[0] != pa): self.gpu.map_vram_at(va, pa, sz)
+      if is_sys and pa in self.gpu._sysmem_files and (old is None or old[0] != pa): self.gpu.map_sysmem_at(va, pa, sz)
       if old is None: self.gpu.map_range(va, sz)
     self.tlb, self._vas = new_tlb, sorted(new_tlb)
 
@@ -280,6 +281,7 @@ class MockAMGPU(AMDGPU):
     os.ftruncate(self.doorbell_fd, 0x2000)
     self.arch = "rdna4"
     self._sysmem_map:dict[int,int] = {}
+    self._sysmem_files:dict[int,tuple[int,int]] = {} # paddr -> (fd, offset), of the pages kernels also address
     self._next_sysmem_paddr = 0x100000000
     self.mmu = MockMMU(self)
     self.mmio = MockMMIOInterface(self)
@@ -289,6 +291,12 @@ class MockAMGPU(AMDGPU):
 
   def map_vram_at(self, va:int, paddr:int, size:int):
     libc.mmap(va, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | 0x10, self.vram_fd, paddr)
+  def map_sysmem_at(self, va:int, paddr:int, size:int):
+    fd, offset = self._sysmem_files[paddr]
+    # macos pages are 16k, so it can't make these 4k mappings; the boot tables sit at 0, below what can be mapped
+    if va < 0x10000 or (va | size | offset) % mmap.PAGESIZE: return
+    if libc.mmap(va, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | 0x10, fd, offset) != va:
+      raise RuntimeError(f"could not map system memory at {va:#x}")
 
   def _preboot(self):
     ip_data = bytearray()
