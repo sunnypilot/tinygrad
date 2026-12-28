@@ -666,7 +666,7 @@ class _Ctx:
 HW_FLOAT = ContextVar("HW_FLOAT", 1)
 _lift_arch = [""]
 def _hw_float() -> bool: return bool(HW_FLOAT.value) and _lift_arch[0] == "rdna4"
-_HW_TABLE_BASE = 0x200000000000  # a fixed address, so a lifted program reads the tables wherever it was lifted
+_HW_TABLE_BASE = 0x100000000000  # a fixed address, so a lifted program reads the tables wherever it was lifted; the gpu maps memory from 0x200000000000
 @functools.cache
 def _hw_tables() -> dict[str, int]:
   import mmap, numpy as np
