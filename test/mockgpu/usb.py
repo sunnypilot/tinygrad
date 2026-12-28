@@ -1,7 +1,9 @@
 from __future__ import annotations
-import ctypes, mmap, struct, traceback
+import ctypes, mmap, os, struct, traceback
 from typing import Any, Callable
+from tinygrad.helpers import round_up
 from tinygrad.runtime.autogen import libusb, libc
+from test.mockgpu.am.amgpu import memfd
 
 class MockUSB:
   def __init__(self, mem):
@@ -64,9 +66,11 @@ class MockASM24State:
     return self._pci_cfg[key]
 
   def _add_dma_window(self, ctrl_addr:int, sys_addr:int, size:int):
-    host_addr = libc.mmap(0, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | mmap.MAP_ANONYMOUS, -1, 0)
+    os.ftruncate(fd:=memfd("dma_window"), round_up(size, mmap.PAGESIZE))
+    host_addr = libc.mmap(0, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED, fd, 0)
     self._dma_regions[ctrl_addr] = (host_addr, size)
-    for off in range(0, size, 0x1000): self.gpu._sysmem_map[sys_addr + off] = host_addr + off
+    for off in range(0, size, 0x1000):
+      self.gpu._sysmem_map[sys_addr + off], self.gpu._sysmem_files[sys_addr + off] = host_addr + off, (fd, off)
 
   # --- XRAM access ---
 
