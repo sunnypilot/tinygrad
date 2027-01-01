@@ -25,9 +25,10 @@ def overlaps(first:list, second:list) -> bool:
   return any(left[0] == right[0] and left[1] < right[2] and right[1] < left[2] for left in first for right in second)
 
 def call_footprints(call:UOp) -> tuple[list, list]:
-  outs, arguments = get_call_outs_ins(call)[0], call.src[1:]
-  reads = [footprint for argument in arguments if argument.addrspace is not AddrSpace.ALU for footprint in buffer_footprint(argument)]
-  return reads, [footprint for i in outs for footprint in buffer_footprint(arguments[i])]
+  outs, ins = get_call_outs_ins(call)
+  buffers = [(i, footprint) for i, argument in enumerate(call.src[1:]) if argument.addrspace is not AddrSpace.ALU
+             for footprint in buffer_footprint(argument)]
+  return [footprint for _, footprint in buffers], [footprint for i, footprint in buffers if i in outs or i not in ins]
 
 def is_fence(call:UOp) -> bool:
   if call.arg.hcq is not None: return True

@@ -1,6 +1,6 @@
 import unittest
 from dataclasses import replace
-from tinygrad import Tensor, dtypes
+from tinygrad import Tensor, dtypes, nn
 from tinygrad.helpers import Context
 from tinygrad.codegen.compile import compile_cache, compile_linear, lower_and_compile
 from tinygrad.codegen.fuse_calls import dependency_levels, fuse_calls, is_fence
@@ -48,6 +48,17 @@ class TestFuseCalls(unittest.TestCase):
     source = (Tensor.empty(4, dtype=dtypes.int32, device="NULL") + 1).contiguous()
     out = Tensor.custom_kernel(Tensor.empty(4, dtype=dtypes.int32, device="NULL"), source, fxn=kernel)[0]
     self.assertEqual(dependency_levels(list(lower_and_compile(out.linear_with_externs()[0]).src)), [0, 1])
+
+  def test_gradient_reader_follows_atomic_writer(self):
+    with Context(USE_ATOMICS=1, DEV="NULL"):
+      embedding = nn.Embedding(16, 8)
+      embedding.weight = Tensor.empty(16, 8).is_param_(True)
+      hidden = embedding(Tensor.empty(2, 4, dtype=dtypes.int32)) @ Tensor.empty(8, 8)
+      (hidden.relu() @ Tensor.empty(8, 8)).square().sum().backward()
+      calls = list(lower_and_compile((embedding.weight.grad * 2).contiguous().linear_with_externs()[0]).src)
+    names = [call.src[0].src[0].arg.name for call in calls]
+    levels = dependency_levels(calls)
+    self.assertGreater(levels[-1], levels[names.index("embedding_bwd")])
 
   def test_devices_are_not_merged(self):
     with Context(DEV="NULL:OPENCL", FUSE_CALLS=1):
