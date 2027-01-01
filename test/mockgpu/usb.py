@@ -1,7 +1,9 @@
 from __future__ import annotations
-import ctypes, mmap, struct, traceback
+import ctypes, mmap, os, struct, traceback
 from typing import Any, Callable
+from tinygrad.helpers import round_up
 from tinygrad.runtime.autogen import libusb, libc
+from test.mockgpu.am.amgpu import memfd
 
 class MockUSB:
   def __init__(self, mem):
@@ -64,9 +66,11 @@ class MockASM24State:
     return self._pci_cfg[key]
 
   def _add_dma_window(self, ctrl_addr:int, sys_addr:int, size:int):
-    host_addr = libc.mmap(0, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | mmap.MAP_ANONYMOUS, -1, 0)
+    os.ftruncate(fd:=memfd("dma_window"), round_up(size, mmap.PAGESIZE))
+    host_addr = libc.mmap(0, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED, fd, 0)
     self._dma_regions[ctrl_addr] = (host_addr, size)
-    for off in range(0, size, 0x1000): self.gpu._sysmem_map[sys_addr + off] = host_addr + off
+    for off in range(0, size, 0x1000):
+      self.gpu._sysmem_map[sys_addr + off], self.gpu._sysmem_files[sys_addr + off] = host_addr + off, (fd, off)
 
   # --- XRAM access ---
 
@@ -197,7 +201,9 @@ class MockUSB3:
     assert len(data) == size
     if op == "sram_write":
       ctrl, (host_addr, region_size) = next((ca, r) for ca, r in self.state._dma_regions.items() if ca <= address < ca + r[1])
-      ctypes.memmove(host_addr + (address - ctrl), data, min(len(data), region_size - (address - ctrl)))
+      target, length = host_addr + (address - ctrl), min(len(data), region_size - (address - ctrl))
+      ctypes.memmove(target, data, max(length - 4, 0))
+      ctypes.memmove(target + max(length - 4, 0), data[max(length - 4, 0):length], min(length, 4)) # the sentinel a shader polls lands last
       self.state.driver._emulate_execute()  # landed data may un-stall a ring polling on it (e.g. copyin sentinels)
     elif op == "pcie_write": self.state._pcie_write(address, data)
     else: raise RuntimeError(f"cannot bulk write for {op}")
