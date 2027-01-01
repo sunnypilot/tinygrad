@@ -34,5 +34,11 @@ class TestQCOM(unittest.TestCase):
     buf = (ctypes.c_uint8 * 64)()
     dcache_flush()(ctypes.addressof(buf), 0)
 
+  def test_flag_out_of_range(self):
+    from tinygrad.runtime.ops_qcom import flag
+    self.assertEqual(flag("KGSL_CONTEXT_PRIORITY", 15), 15 << 12)
+    for priority in (-1, 16):
+      with self.assertRaises(ValueError): flag("KGSL_CONTEXT_PRIORITY", priority)
+
 if __name__ == '__main__':
   unittest.main()

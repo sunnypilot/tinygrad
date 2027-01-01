@@ -304,7 +304,10 @@ class QCOMAllocator(Allocator['QCOMDevice']):
   def _unmap(self, mapping:BufferStorage): self._free(mapping, BufferSpec())
   def _offset(self, buf:int, size:int, offset:int) -> int: return buf + offset
 
-def flag(nm, val): return (val << getattr(kgsl, f"{nm}_SHIFT")) & getattr(kgsl, f"{nm}_MASK")
+def flag(nm, val):
+  ret = val << getattr(kgsl, f"{nm}_SHIFT")
+  if ret & ~getattr(kgsl, f"{nm}_MASK"): raise ValueError(f"{val} is out of range for {nm}")
+  return ret
 
 class KGSLIface:
   count, submit_ioctl = 1, kgsl.IOCTL_KGSL_GPU_COMMAND
