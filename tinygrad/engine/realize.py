@@ -101,10 +101,7 @@ def _resolve(b:UOp, inputs:tuple[UOp, ...]) -> UOp:
 def _buffer(b:UOp, inputs:tuple[UOp, ...]) -> Buffer: return cast(Buffer, _resolve(b, inputs).buffer)
 
 def exec_copy(ctx:ExecContext, call:UOp, ast:UOp) -> list[float|None]:
-  if ctx.launches is None or (copy_buffers:=ctx.launches.get(call)) is None:
-    copy_buffers = [_buffer(b, ctx.input_uops).ensure_allocated() for b in get_call_arg_uops(call)[:2]]
-    if ctx.launches is not None: ctx.launches[call] = copy_buffers
-  dest, src = copy_buffers
+  dest, src = [_buffer(b, ctx.input_uops).ensure_allocated() for b in get_call_arg_uops(call)[:2]]
   if dest.get_storage().host is not None and src.get_storage().host is not None:
     for b in (dest, src): b.allocator.dev.synchronize()
     with cpu_profile(f"{src.device} -> {dest.device}", f"{src.device}:COPY"): dest.host[:] = src.host[:]
@@ -132,7 +129,8 @@ def exec_kernel(ctx:ExecContext, call:UOp, ast:UOp, device:str|None=None) -> lis
     global_sz, local_sz = (tuple(sym_infer(x, ctx.var_vals) for x in dims) for dims in launch_dims)
   except KeyError as e: raise RuntimeError(f"unbound Variable {e}") from None
   if ctx.launches is not None and ctx.cache:
-    variable_args = [(position, a.expr) for position, p in enumerate(ast.kernel_params) if p.addrspace is AddrSpace.ALU and (a:=call.scalar_arg(p)).is_variable]
+    variable_args = [(position, a.expr) for position, p in enumerate(ast.kernel_params)
+                     if p.addrspace is AddrSpace.ALU and (a:=call.scalar_arg(p)).is_variable]
     static_dims = all(isinstance(x, int) for dims in launch_dims for x in dims)
     ctx.launches[(call, device)] = (rt, list(args), variable_args, (global_sz, local_sz) if static_dims else None)
   return [rt(*args, global_size=global_sz, local_size=local_sz, wait=ctx.wait, timeout=ctx.timeout)]
