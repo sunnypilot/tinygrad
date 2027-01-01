@@ -708,7 +708,7 @@ jobs:
       - name: Run pytest (qcom IMAGE=1)
         run: |
           IMAGE=1 DEBUG=7 python3 test/runtime/test_ops.py TestOps.test_gemm | grep isam
-          IMAGE=1 python -m pytest -n=auto test/runtime/test_ops.py --durations=20
+          IMAGE=1 python -m pytest -n=auto test/runtime/test_ops.py test/device/qcom/test_qcom.py --durations=20
       - name: Test openpilot models
         env:
           BEAM_MAX_TASKS_PER_CHILD: 1024

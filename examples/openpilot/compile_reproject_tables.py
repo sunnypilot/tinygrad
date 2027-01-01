@@ -84,7 +84,9 @@ def make_tables(src: NV12Frame, dst: NV12Frame, lenses: dict, zmin: float, feath
     idx_w, val_w = nv12_index(mwx * scale, mwy * scale, chroma, plane)
     val_w = val_w & (zw >= zmin) & inside
     mnx, mny = project_pinhole_k1(x, y, z, lenses["ar_ox_narrow"])
-    mnx, mny = (z > 0).where(mnx * scale, -1.0), (z > 0).where(mny * scale, -1.0)
+    # past the fold (~44 deg) the barrel distortion brings rays back onto other rays' pixels
+    seen = (z > 0) & (z * z + 3 * lenses["ar_ox_narrow"]["k1"] * (x * x + y * y) > 0)
+    mnx, mny = seen.where(mnx * scale, -1.0), seen.where(mny * scale, -1.0)
     idx_n, val_n = nv12_index(mnx, mny, chroma, plane)
     val_n = val_n & inside
     # distance to the narrow frame edge in comma 4 px: the composite feathers over `feather` px of it
