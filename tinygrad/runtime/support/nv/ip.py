@@ -3,7 +3,7 @@ import ctypes, time, array, struct, itertools, dataclasses
 from typing import cast, Any
 from tinygrad.runtime.autogen import nv, nv_570 as nv_gpu, pci
 from tinygrad.helpers import lo32, hi32, DEBUG, round_up, round_down, fetch, getenv, wait_cond, ceildiv
-from tinygrad.runtime.support.system import System
+from tinygrad.runtime.support.system import System, USBPCIDevice
 from tinygrad.runtime.support.memory import MMIOInterface
 from tinygrad.runtime.support.elf import elf_loader
 
@@ -374,7 +374,7 @@ class NV_FLCN_COT(NV_IP):
 class NV_GSP(NV_IP):
   def init_sw(self):
     self.handle_gen, self.chan_runlists = itertools.count(0xcf000000), {}
-    self.init_rm_args()
+    self.init_rm_args(0x20000 if isinstance(self.nvdev.pci_dev, USBPCIDevice) else 0x40000) # over usb the queues share the bridge's 512KB sram
     self.init_libos_args()
     self.init_wpr_meta()
 
