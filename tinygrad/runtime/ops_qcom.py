@@ -304,7 +304,10 @@ class QCOMAllocator(Allocator['QCOMDevice']):
   def _unmap(self, mapping:BufferStorage): self._free(mapping, BufferSpec())
   def _offset(self, buf:int, size:int, offset:int) -> int: return buf + offset
 
-def flag(nm, val): return (val << getattr(kgsl, f"{nm}_SHIFT")) & getattr(kgsl, f"{nm}_MASK")
+def flag(nm, val):
+  ret = val << getattr(kgsl, f"{nm}_SHIFT")
+  if ret & ~getattr(kgsl, f"{nm}_MASK"): raise ValueError(f"{val} is out of range for {nm}")
+  return ret
 
 class KGSLIface:
   count, submit_ioctl = 1, kgsl.IOCTL_KGSL_GPU_COMMAND
@@ -313,7 +316,7 @@ class KGSLIface:
     self.fd = FileIOInterface('/dev/kgsl-3d0', os.O_RDWR)
 
     flags = kgsl.KGSL_CONTEXT_PREAMBLE | kgsl.KGSL_CONTEXT_PWR_CONSTRAINT | kgsl.KGSL_CONTEXT_NO_FAULT_TOLERANCE | kgsl.KGSL_CONTEXT_NO_GMEM_ALLOC \
-      | flag("KGSL_CONTEXT_PRIORITY", 8) | flag("KGSL_CONTEXT_PREEMPT_STYLE", kgsl.KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN)
+      | flag("KGSL_CONTEXT_PRIORITY", getenv("QCOM_PRIORITY", 8)) | flag("KGSL_CONTEXT_PREEMPT_STYLE", kgsl.KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN)
     self.ctx = kgsl.IOCTL_KGSL_DRAWCTXT_CREATE(self.fd, flags=flags).drawctxt_id
 
     # Set max power

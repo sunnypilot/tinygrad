@@ -1,8 +1,8 @@
 from typing import TypeVar, Generic, Callable, Any, overload
-import functools
+import functools, weakref
 from tinygrad.tensor import Tensor, all_tensors
 from tinygrad.helpers import flatten, merge_dicts, DEBUG, Context, BEAM, getenv, JIT, pluralize, VIZ, disable_gc
-from tinygrad.device import Buffer, MultiBuffer
+from tinygrad.device import Buffer, BufferStorage, MultiBuffer
 from tinygrad.dtype import DType, AddrSpace
 from tinygrad.uop.ops import UOp, PatternMatcher, Variable, Ops, rewrite_group, graph_rewrite
 from tinygrad.engine.realize import capturing, link_linear, run_linear
@@ -54,6 +54,8 @@ def _check_no_non_tensor_return(ret):
     return
   raise JitError(f"JIT return contains non-Tensor value of type {type(ret).__name__}")
 
+JIT_LAUNCH_INPUTS = getenv("JIT_LAUNCH_INPUTS", 64)
+
 ReturnType = TypeVar('ReturnType')
 @dataclass
 class CapturedJit(Generic[ReturnType]):
@@ -64,6 +66,7 @@ class CapturedJit(Generic[ReturnType]):
   expected_input_info: list[tuple[UOp, tuple[Variable, ...], DType, str]]  # (view, variables, dtype, device) per input
   var_vals: dict[str, int]  # the values of the Variables at capture, inputs are replaced every call
   _linears: dict[tuple[UOp, ...], tuple[UOp, dict[UOp, UOp]]] = field(default_factory=dict)  # aliased inputs -> (linked linear with copies, staging)
+  _launches: dict[tuple[weakref.ref[BufferStorage], ...], dict] = field(default_factory=dict)
 
   def __reduce__(self): return self.__class__, (self.ret, self._linear, self._externs, self.expected_names, self.expected_input_info, self.var_vals)
 
@@ -84,11 +87,20 @@ class CapturedJit(Generic[ReturnType]):
 
     linear, staging = self._linears[aliased]
     if DEBUG >= 1 and len(linear.src) >= 10: print(f"jit execs {len(linear.src)} calls")
-    run_linear(linear, {**self.var_vals, **var_vals}, input_uops=tuple(staging.get(u, u) for u in input_uops)+self._externs, jit=True)
+    bound_inputs = tuple(staging.get(u, u) for u in input_uops)+self._externs
+    launches = None
+    if JIT_LAUNCH_INPUTS:
+      storages = tuple(weakref.ref(b.get_storage()) for buf in [u.buffer for u in bound_inputs]
+                       for b in (buf.bufs if isinstance(buf, MultiBuffer) else [buf]))
+      if storages not in self._launches and len(self._launches) >= JIT_LAUNCH_INPUTS: self._launches.clear()
+      launches = self._launches.setdefault(storages, {})
+    run_linear(linear, {**self.var_vals, **var_vals}, input_uops=bound_inputs, jit=True, launches=launches)
     for t,u,vals in self._symbolic_ret: t.uop = u.substitute({v:v.bind(var_vals.get(v.expr, i)) for v,i in vals.items()}, walk=True)
     return self.ret
 
-  def free_intermediates(self): self._linears.clear()
+  def free_intermediates(self):
+    self._linears.clear()
+    self._launches.clear()
 
 def _prepare_jit_inputs(args, kwargs):
   input_tensors: list[tuple[int|str, Tensor]] = [(name,t) for name,t in list(enumerate(args))+sorted(kwargs.items()) if t.__class__ is Tensor]

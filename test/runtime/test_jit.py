@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import unittest
+from unittest.mock import patch
 import numpy as np
 from test.helpers import assert_jit_cache_len, needs_devices
 from tinygrad import Tensor, TinyJit, Device, dtypes, Context, UOp
@@ -466,6 +467,45 @@ class TestJitFree(unittest.TestCase):
     self.assertTrue(x.uop.base.buffer.is_allocated())
     fxn(Tensor([2]))
     self.assertEqual(x.item(), 8)
+
+class TestJitLaunchCache(unittest.TestCase):
+  def setUp(self):
+    self.add = TinyJit(lambda x: (x+1).realize())
+    self.inputs = [Tensor.full((64,), i).contiguous().realize() for i in range(2)]
+    for x in self.inputs*2: self.add(x)
+
+  def test_rotating_inputs_hit(self):
+    with patch("tinygrad.engine.realize.get_runtime", side_effect=AssertionError("launch cache miss")):
+      for i,x in enumerate(self.inputs*2): self.assertEqual(self.add(x).tolist(), [i%2+1]*64)
+
+  def test_reallocated_input(self):
+    buffer = self.inputs[0].uop.base.buffer
+    buffer.deallocate()
+    other = Tensor.full((64,), 99).contiguous().realize()
+    buffer.allocate()
+    self.inputs[0].assign(Tensor.full((64,), 7)).realize()
+    self.assertEqual(self.add(self.inputs[0]).tolist(), [8]*64)
+    self.assertEqual(other.tolist(), [99]*64)
+
+  @unittest.skipUnless(Device.DEFAULT == "CPU", "external_ptr is a host address")
+  def test_repointed_input(self):
+    first, second = np.full(64, 10, np.int32), np.full(64, 20, np.int32)
+    x = Tensor.from_blob(first.ctypes.data, (64,), dtype=dtypes.int32).realize()
+    self.assertEqual(self.add(x).tolist(), [11]*64)
+    x.uop.base.buffer.deallocate()
+    x.uop.base.buffer.allocate(external_ptr=second.ctypes.data)
+    self.assertEqual(self.add(x).tolist(), [21]*64)
+
+  def test_dropped_inputs_are_freed(self):
+    used = GlobalCounters.mem_used
+    for i in range(8): self.add(Tensor.full((64,), i).contiguous().realize())
+    self.assertEqual(GlobalCounters.mem_used, used)
+
+  def test_disabled(self):
+    self.add.captured.free_intermediates()
+    with patch("tinygrad.engine.jit.JIT_LAUNCH_INPUTS", 0):
+      for x in self.inputs*2: self.add(x)
+    self.assertEqual(self.add.captured._launches, {})
 
 class TestJitGraphSplit(unittest.TestCase):
   def compute(self, device, inp):
