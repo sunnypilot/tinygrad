@@ -139,7 +139,8 @@ class QCOMGPU:
     if op in (mesa.CP_SET_MARKER, mesa.CP_WAIT_FOR_IDLE, mesa.CP_WAIT_MEM_WRITES): return True
     if op == mesa.CP_EVENT_WRITE:
       if d[0] & 0xFF == mesa.CACHE_FLUSH_TS: to_mv(u64(d[1], d[2]), 4).cast("I")[0] = d[3]
-      elif d[0] & 0xFF != mesa.CACHE_INVALIDATE: raise RuntimeError(f"unsupported event {d[0]:#x}")
+      elif d[0] & 0xFF == mesa.CACHE_INVALIDATE: self._known.clear()
+      else: raise RuntimeError(f"unsupported event {d[0]:#x}")
     elif op == mesa.CP_WAIT_REG_MEM:
       if (field(d[0], "CP_WAIT_REG_MEM_0_FUNCTION"), field(d[0], "CP_WAIT_REG_MEM_0_POLL")) != (mesa.WRITE_GE, mesa.POLL_MEMORY):
         raise RuntimeError(f"unsupported CP_WAIT_REG_MEM {d[0]:#x}")
