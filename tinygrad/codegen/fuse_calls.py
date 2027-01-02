@@ -13,20 +13,22 @@ UNSUPPORTED_BUILTINS = re.compile(r"get_global_id|get_num_groups|get_global_size
 LOCAL_DECLARATION = re.compile(r"^[ \t]*(?:__attribute__ \(\([^;\n]*\)\) )?__local [^;\n]*;[ \t]*\n", re.M)
 LOCAL_NAME = re.compile(r"__local [\w ]+?[ *]+(\w+)\[")
 
-def buffer_footprint(argument:UOp) -> tuple:
+def buffer_footprint(argument:UOp) -> list[tuple]:
   root, offset = argument, 0
-  while root.op in (Ops.AFTER, Ops.BITCAST, Ops.SHRINK):
+  while root.op in (Ops.AFTER, Ops.BITCAST, Ops.SHRINK, Ops.MSELECT):
     offset, root = offset + (root.src[1].arg * root.src[0].dtype.itemsize if root.op is Ops.SHRINK else 0), root.src[0]
-  if root.op is Ops.ALLOC: return (("alloc", id(root)), offset, offset + argument.max_numel() * argument.dtype.itemsize)
-  return ((root.op.name, root.arg.slot if hasattr(root.arg, "slot") else id(root)), 0, 1 << 60)
+  if root.op is Ops.MSTACK: return [footprint for source in root.src for footprint in buffer_footprint(source)]
+  if root.op is Ops.ALLOC: return [(("alloc", id(root)), offset, offset + argument.max_numel() * argument.dtype.itemsize)]
+  return [((root.op.name, root.arg.slot if hasattr(root.arg, "slot") else id(root)), 0, 1 << 60)]
 
 def overlaps(first:list, second:list) -> bool:
   return any(left[0] == right[0] and left[1] < right[2] and right[1] < left[2] for left in first for right in second)
 
 def call_footprints(call:UOp) -> tuple[list, list]:
   outs, ins = get_call_outs_ins(call)
-  arguments = call.src[1:]
-  return [buffer_footprint(arguments[i]) for i in ins], [buffer_footprint(arguments[i]) for i in outs]
+  buffers = [(i, footprint) for i, argument in enumerate(call.src[1:]) if argument.addrspace is not AddrSpace.ALU
+             for footprint in buffer_footprint(argument)]
+  return [footprint for _, footprint in buffers], [footprint for i, footprint in buffers if i in outs or i not in ins]
 
 def is_fence(call:UOp) -> bool:
   if call.arg.hcq is not None: return True
@@ -157,7 +159,7 @@ def chunked(indices:list[int], parsed:list, max_members:int) -> list[list[int]]:
   return chunks
 
 def fuse_calls(linear:UOp) -> UOp:
-  if not FUSE_CALLS.value: return linear
+  if not FUSE_CALLS.value or any(call.op is Ops.AFTER for call in linear.src): return linear
   calls = list(linear.src)
   levels = dependency_levels(calls)
   max_grid = FUSE_MAX_GRID.value
@@ -174,7 +176,7 @@ def fuse_calls(linear:UOp) -> UOp:
       if member is None: singles.append(index); continue
       info = calls[index].src[0].arg
       if info.global_size[0] * info.global_size[1] * info.global_size[2] > max_grid: singles.append(index); continue
-      groups[(tuple(info.local_size), info.global_size[1], info.global_size[2], calls[index].src[0].arg.target)].append(index)
+      groups[(tuple(info.local_size), info.global_size[1], info.global_size[2], info.target, calls[index].src[1].device)].append(index)
     for indices in [*([i] for i in singles), *groups.values()]:
       for chunk in chunked(indices, parsed, max_members):
         if len(chunk) == 1: output.append(calls[chunk[0]])
